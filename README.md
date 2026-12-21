@@ -1,13 +1,3 @@
-<div align="center">
-
-```text
-▄▄▄▄  ▄▄▄▄   ▄▄▄   ▄▄▄▄  ▄▄▄  ▄▄  ▄▄
-██▀██ ██▀██ ▄█▀█▄ ▄█▀▀▀ ▄█▀██ ███▄██
-▓▓ ▓▓ ▓▓▀█▄ ▓▓▀▒▒ ▓▓ ▀▒ ▓▓ ▓▓ ▓▓ ▀▓▓
-▀▀▀▀  ▀▀ ▀▀ ▀▀ ▀▀ ▀▀▀▀▀  ▀▀▀  ▀▀  ▀▀
-Dragon v1.0.1 | Developed by Th3BlackHol3
-```
-
 # Dragon
 
 <p align="center">
@@ -21,6 +11,16 @@ Dragon v1.0.1 | Developed by Th3BlackHol3
 [![Go](https://img.shields.io/badge/Go-1.23%2B-00ADD8?logo=go)](https://go.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey)](#downloads)
+
+<div align="center">
+
+```text
+▄▄▄▄  ▄▄▄▄   ▄▄▄   ▄▄▄▄  ▄▄▄  ▄▄  ▄▄
+██▀██ ██▀██ ▄█▀█▄ ▄█▀▀▀ ▄█▀██ ███▄██
+▓▓ ▓▓ ▓▓▀█▄ ▓▓▀▒▒ ▓▓ ▀▒ ▓▓ ▓▓ ▓▓ ▀▓▓
+▀▀▀▀  ▀▀ ▀▀ ▀▀ ▀▀ ▀▀▀▀▀  ▀▀▀  ▀▀  ▀▀
+Dragon v1.0.1 | Developed by Th3BlackHol3
+```
 
 **Dragon** is a modular command-line tool for authorized web input security assessments. It helps security testers identify potentially interesting input points and assess reflected XSS indicators, SSRF behavior, blind HTTP callbacks, and user-defined command-injection test cases.
 
