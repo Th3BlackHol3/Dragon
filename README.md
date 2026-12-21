@@ -10,6 +10,10 @@ Dragon v1.0.1 | Developed by Th3BlackHol3
 
 # Dragon
 
+<p align="center">
+  <img src="https://github.com/Th3BlackHol3/Dragon/blob/main/Dragon%20by%20Th3BlackHol3.png">
+</p>
+
 ### Go-based Web Input Security Testing Framework
 
 [![Release](https://img.shields.io/github/v/release/Th3BlackHol3/dragon?display_name=tag)](https://github.com/Th3BlackHol3/dragon/releases)
