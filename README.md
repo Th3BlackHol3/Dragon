@@ -1,4 +1,4 @@
-# Dragon
+# Dragon by Th3BlackHol3
 
 <p align="center">
   <img src="https://github.com/Th3BlackHol3/Dragon/blob/main/Dragon%20by%20Th3BlackHol3.png">
