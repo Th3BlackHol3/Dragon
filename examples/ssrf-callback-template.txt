@@ -1,0 +1,2 @@
+# Replace this placeholder with a unique callback URL during the scan.
+{{CALLBACK}}
