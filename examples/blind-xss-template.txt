@@ -1,0 +1,2 @@
+# Use only in an authorized test environment; this is a benign callback reference.
+https://{{CALLBACK_HOST}}/dragon-xss-verification

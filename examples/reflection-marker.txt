@@ -1,0 +1,2 @@
+# Harmless value reflection marker; does not contain executable JavaScript.
+DRAGON-REFLECTION-CHECK-7f3a2c
