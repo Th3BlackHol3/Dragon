@@ -182,11 +182,12 @@ Interactsh server availability and retention are controlled by the selected serv
 
 ### 1. Build a local executable
 
-Requirements: Go 1.26.11 or later (required by the pinned current Interactsh client release).
+Requirements: Go 1.26.11 or later (required by the pinned current Interactsh client release). Run `go mod tidy` once after cloning to populate the complete `go.sum` dependency checksums before testing or building.
 
 ```bash
 git clone https://github.com/Th3BlackHol3/dragon.git
 cd dragon
+go mod tidy
 make test
 make vet
 make build
@@ -473,11 +474,25 @@ Core packages and responsibilities:
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for more detail and [`CHANGELOG.md`](CHANGELOG.md) for release history.
 
+## Dependency checksums and GitHub Actions
+
+Dragon uses the ProjectDiscovery Interactsh client, which has a substantial transitive Go module graph. The top-level `go.mod` pins Interactsh, but `go mod download` by itself may not populate every package checksum needed by the compiler. Run `go mod tidy` to resolve the complete graph and write the required entries to `go.sum`, then commit both `go.mod` and `go.sum`:
+
+```bash
+go mod tidy
+go mod verify
+git add go.mod go.sum
+git commit -m "Resolve and record Go module checksums"
+git push
+```
+
+The CI and release workflows also run `go mod tidy` and `go mod verify` before tests/builds, so a fresh checkout can repair missing transitive checksums during the workflow. For reproducible local builds, keep the generated `go.sum` committed.
+
 ## Development and testing
 
 Requirements:
 
-- Go 1.23+
+- Go 1.26.11+ (matches the `go` directive in `go.mod`).
 - Git
 - `make` is optional; build commands can be run directly.
 

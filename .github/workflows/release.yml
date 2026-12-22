@@ -24,8 +24,13 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Download pinned Go modules
-        run: go mod download
+      - name: Resolve and verify Go module dependencies
+        run: |
+          # Interactsh brings a sizeable transitive dependency graph. `go mod download`
+          # alone does not always write all package checksums needed by `go test`.
+          # Tidy resolves the complete graph and fills the missing go.sum entries.
+          go mod tidy
+          go mod verify
 
       - name: Run tests and vet
         run: |
