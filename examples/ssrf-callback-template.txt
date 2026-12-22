@@ -1,2 +1,0 @@
-# Use only in authorized test environments. {{CALLBACK}} is replaced with a unique Interactsh URL.
-{{CALLBACK}}
