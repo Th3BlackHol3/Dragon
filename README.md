@@ -1,3 +1,9 @@
+# Dragon
+
+<p align="center">
+  <img src="https://github.com/Th3BlackHol3/Dragon/blob/main/Dragon%20by%20Th3BlackHol3.png">
+</p>
+
 <div align="center">
 
 ```text
@@ -7,8 +13,6 @@
 ▀▀▀▀  ▀▀ ▀▀ ▀▀ ▀▀ ▀▀▀▀▀  ▀▀▀  ▀▀  ▀▀
 Dragon v1.1.0 | Developed by Th3BlackHol3
 ```
-
-# Dragon
 
 ### Go-based Web Input Security Testing Framework
 
