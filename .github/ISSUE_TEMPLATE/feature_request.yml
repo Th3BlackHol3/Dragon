@@ -1,0 +1,25 @@
+name: Feature request
+description: Suggest a focused improvement to Dragon.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What limitation are you trying to address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: textarea
+    id: safety
+    attributes:
+      label: Security and scope considerations
+      description: Explain how the proposal preserves authorization, target scope, conservative request controls, and safe testing.
+    validations:
+      required: true

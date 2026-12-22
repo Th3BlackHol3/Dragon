@@ -3,13 +3,13 @@ package dragon
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -69,6 +69,30 @@ func TestParseDiscoveredJSONL(t *testing.T) {
 	}
 }
 
+func TestRunScanSupportsCombinedXSSAndSSRFModes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprintf(w, "xss=%s ssrf=%s", r.URL.Query().Get("x"), r.URL.Query().Get("url"))
+	}))
+	defer server.Close()
+	xssFile := writeTemp(t, "xss.txt", "DRAGON-XSS-COMBINED\n")
+	ssrfFile := writeTemp(t, "ssrf.txt", "DRAGON-SSRF-COMBINED\n")
+	cfg := Config{Target: server.URL + "/?x=seed&url=seed", AllowedDomains: []string{"127.0.0.1"}, Authorized: true, AllowPrivate: true, Modes: []Mode{ModeXSS, ModeSSRF}, PayloadFiles: map[string]string{"xss": xssFile, "ssrf": ssrfFile}, Forms: false, Concurrency: 2, RatePerSecond: 20, Timeout: 2 * time.Second, Retries: 0, MaxRequests: 20, NoDiscovery: true}
+	report, err := RunScan(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[Mode]bool{}
+	for _, finding := range report.Findings {
+		if finding.Confidence == "low" && strings.Contains(finding.Evidence, "reflected verbatim") {
+			seen[finding.Mode] = true
+		}
+	}
+	if !seen[ModeXSS] || !seen[ModeSSRF] {
+		t.Fatalf("expected both XSS and SSRF reflection checks in one scan; findings=%+v errors=%v", report.Findings, report.Errors)
+	}
+}
+
 func TestRunScanDetectsReflectedXSSMarkerOnLocalMock(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
@@ -125,39 +149,159 @@ func TestRunScanPreservesOtherFormFields(t *testing.T) {
 	}
 }
 
-func TestRunScanCorrelatesBlindSSRFCallback(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		callback := r.URL.Query().Get("url")
-		if callback != "seed" && strings.HasPrefix(callback, "http://127.0.0.1:") {
-			resp, e := http.Get(callback)
-			if e == nil {
-				_ = resp.Body.Close()
-			}
-		}
-		_, _ = fmt.Fprint(w, "fetch attempted")
+type mockOASTProvider struct {
+	server *httptest.Server
+	mu     sync.Mutex
+	seq    int
+	events map[string][]OASTEvent
+}
+
+func newMockOASTProvider() *mockOASTProvider {
+	m := &mockOASTProvider{events: map[string][]OASTEvent{}}
+	m.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := strings.TrimPrefix(r.URL.Path, "/")
+		m.mu.Lock()
+		m.events[token] = append(m.events[token], OASTEvent{Token: token, Time: time.Now().UTC(), Method: r.Method, Protocol: "http", RemoteIP: "127.0.0.1"})
+		m.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
 	}))
-	defer target.Close()
-	payloadFile := writeTemp(t, "blind-ssrf.txt", "{{CALLBACK}}\n")
-	base := "http://" + addr
-	cfg := Config{Target: target.URL + "/fetch?url=seed", AllowedDomains: []string{"127.0.0.1"}, Authorized: true, AllowPrivate: true, Modes: []Mode{ModeBlindSSRF}, PayloadFiles: map[string]string{"blind-ssrf": payloadFile}, Forms: false, Concurrency: 1, RatePerSecond: 20, Timeout: 2 * time.Second, Retries: 0, MaxRequests: 20, NoDiscovery: true, OASTURL: base, OASTListen: addr, OASTWait: 250 * time.Millisecond}
-	report, err := RunScan(context.Background(), cfg)
+	return m
+}
+
+func (m *mockOASTProvider) Register(mode Mode) (string, string, string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.seq++
+	token := fmt.Sprintf("test-token-%d", m.seq)
+	return token, m.server.URL + "/" + token, m.server.Listener.Addr().String(), nil
+}
+
+func (m *mockOASTProvider) Events(token string) []OASTEvent {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]OASTEvent(nil), m.events[token]...)
+}
+
+func (m *mockOASTProvider) Close() error {
+	m.server.Close()
+	return nil
+}
+
+func TestRunScanCorrelatesInteractshCallbacksForBlindAndDirectSSRF(t *testing.T) {
+	tests := []struct {
+		name       string
+		mode       Mode
+		payloadKey string
+		title      string
+	}{
+		{name: "blind XSS", mode: ModeBlindXSS, payloadKey: "blind-xss", title: "Blind XSS callback observed (browser JavaScript execution not independently confirmed)"},
+		{name: "blind SSRF", mode: ModeBlindSSRF, payloadKey: "blind-ssrf", title: "Blind SSRF out-of-band interaction observed"},
+		{name: "SSRF callback mode", mode: ModeSSRF, payloadKey: "ssrf", title: "SSRF out-of-band interaction observed"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := newMockOASTProvider()
+			defer provider.Close()
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for _, name := range []string{"url", "endpoint"} {
+					callback := r.URL.Query().Get(name)
+					if callback != "" && callback != "seed" {
+						resp, err := http.Get(callback)
+						if err == nil {
+							_ = resp.Body.Close()
+						}
+					}
+				}
+				_, _ = fmt.Fprint(w, "callback interaction simulated")
+			}))
+			defer target.Close()
+			payloadFile := writeTemp(t, tc.payloadKey+".txt", "{{CALLBACK}}\n")
+			cfg := Config{Target: target.URL + "/fetch?url=seed&endpoint=seed", AllowedDomains: []string{"127.0.0.1"}, Authorized: true, AllowPrivate: true, Modes: []Mode{tc.mode}, PayloadFiles: map[string]string{tc.payloadKey: payloadFile}, Forms: false, Concurrency: 1, RatePerSecond: 20, Timeout: 2 * time.Second, Retries: 0, MaxRequests: 20, NoDiscovery: true, OASTDomain: "oast.pro", OASTCollectionWindow: 50 * time.Millisecond}
+			factory := func(domain, authToken string) (OASTProvider, error) { return provider, nil }
+			report, err := runScanWithOASTFactory(context.Background(), cfg, factory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			foundTokens := map[string]bool{}
+			for _, f := range report.Findings {
+				if f.Mode == tc.mode && f.Title == tc.title && len(f.OASTEvents) > 0 {
+					foundTokens[f.OASTEvents[0].Token] = true
+				}
+			}
+			if len(foundTokens) < 2 {
+				t.Fatalf("expected unique per-input-point Interactsh correlations, got %+v; errors=%v", report.Findings, report.Errors)
+			}
+		})
+	}
+}
+
+func TestBlindXSSRequiresOASTCallbackTemplate(t *testing.T) {
+	payloadFile := writeTemp(t, "blind-xss.txt", "https://{{CALLBACK_HOST}}/dragon-xss-check\n")
+	payloads, err := loadPayloads(Config{Modes: []Mode{ModeBlindXSS}, PayloadFiles: map[string]string{"blind-xss": payloadFile}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
-	for _, f := range report.Findings {
-		if f.Mode == ModeBlindSSRF && f.Title == "Out-of-band callback observed" && len(f.OASTEvents) > 0 {
-			found = true
+	if len(payloads[ModeBlindXSS]) != 1 || !hasCallbackPlaceholder(payloads[ModeBlindXSS][0]) {
+		t.Fatalf("expected Blind XSS callback template, got %#v", payloads)
+	}
+}
+
+func TestCallbackModesRequireInteractshDomain(t *testing.T) {
+	payloadFile := writeTemp(t, "blind-ssrf.txt", "{{CALLBACK}}\n")
+	cfg := Config{
+		Target:         "https://example.com/fetch?url=seed",
+		AllowedDomains: []string{"example.com"},
+		Authorized:     true,
+		Modes:          []Mode{ModeBlindSSRF},
+		PayloadFiles:   map[string]string{"blind-ssrf": payloadFile},
+		Forms:          false,
+		NoDiscovery:    true,
+	}
+	_, err := runScanWithOASTFactory(context.Background(), cfg, func(string, string) (OASTProvider, error) {
+		t.Fatal("OAST provider must not be initialized without a valid domain")
+		return nil, nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "--oast-domain is required") {
+		t.Fatalf("expected explicit Interactsh domain error, got %v", err)
+	}
+}
+
+func TestValidateOASTDomain(t *testing.T) {
+	for _, value := range []string{"https://oast.pro", "https://user:pass@oast.pro", "oast.pro/path", "127.0.0.1", "oast.pro?x=1", "oast.pro:9443"} {
+		if _, err := ValidateOASTDomain(value); err == nil {
+			t.Errorf("expected invalid Interactsh domain to be rejected: %s", value)
 		}
 	}
-	if !found {
-		t.Fatalf("expected correlated OAST finding, got %+v; errors=%v", report.Findings, report.Errors)
+	for _, value := range []string{"oast.pro", "custom.oast.example"} {
+		if got, err := ValidateOASTDomain(value); err != nil || got != value {
+			t.Errorf("valid domain rejected or normalized incorrectly: input=%q output=%q err=%v", value, got, err)
+		}
+	}
+}
+
+func TestCallbackPlaceholderReplacement(t *testing.T) {
+	got := replaceCallbackPlaceholders("https://{{CALLBACK_HOST}}/beacon?url={{CALLBACK}}", "https://id.oast.pro", "id.oast.pro")
+	want := "https://id.oast.pro/beacon?url=https://id.oast.pro"
+	if got != want {
+		t.Fatalf("callback replacement mismatch: got %q want %q", got, want)
+	}
+}
+
+func TestXSSContextClassification(t *testing.T) {
+	tests := []struct {
+		body, context string
+		likely        bool
+	}{
+		{`<script>const value="DRAGON";</script>`, "script-body", true},
+		{`<button onclick="DRAGON">open</button>`, "event-handler-attribute", true},
+		{`<div>DRAGON</div>`, "html-text", false},
+		{`<a href="DRAGON">link</a>`, "url-attribute", false},
+	}
+	for _, tc := range tests {
+		got, likely := classifyXSSContext(tc.body, "DRAGON")
+		if got != tc.context || likely != tc.likely {
+			t.Errorf("classifyXSSContext(%q) = (%q,%v), want (%q,%v)", tc.body, got, likely, tc.context, tc.likely)
+		}
 	}
 }
 
@@ -304,16 +448,5 @@ func TestCappedBufferRejectsOversizedOutput(t *testing.T) {
 	}
 	if _, err := b.Write([]byte("5")); err == nil {
 		t.Fatal("expected output cap error")
-	}
-}
-
-func TestOASTURLRequiresCleanHTTPBase(t *testing.T) {
-	for _, value := range []string{"https://user:pass@callback.example", "https://callback.example/?x=1", "file:///tmp/callback", "https://callback.example/#fragment"} {
-		if _, err := NewOASTServer("127.0.0.1:0", value); err == nil {
-			t.Errorf("expected invalid OAST base URL to be rejected: %s", value)
-		}
-	}
-	if _, err := NewOASTServer("127.0.0.1:0", "https://callback.example/oast"); err != nil {
-		t.Fatalf("valid OAST base path was rejected: %v", err)
 	}
 }

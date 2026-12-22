@@ -1,5 +1,5 @@
 APP=dragon
-VERSION?=1.0.1
+VERSION?=1.1.0
 COMMIT?=$(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILT_AT?=$(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS=-s -w -X main.version=$(VERSION) -X github.com/Th3BlackHol3/dragon/internal/dragon.Version=$(VERSION) -X main.commit=$(COMMIT) -X main.builtAt=$(BUILT_AT)

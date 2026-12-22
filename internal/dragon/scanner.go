@@ -8,10 +8,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"html"
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -40,7 +40,7 @@ type scanState struct {
 	scope    Scope
 	client   *http.Client
 	gate     *rateGate
-	toast    *OASTServer
+	oast     OASTProvider
 	payloads map[Mode][]string
 	jobs     chan job
 	mu       sync.Mutex
@@ -54,6 +54,12 @@ type scanState struct {
 }
 
 func RunScan(ctx context.Context, cfg Config) (ScanReport, error) {
+	return runScanWithOASTFactory(ctx, cfg, func(domain, token string) (OASTProvider, error) {
+		return NewInteractshOAST(domain, token)
+	})
+}
+
+func runScanWithOASTFactory(ctx context.Context, cfg Config, factory OASTFactory) (ScanReport, error) {
 	started := time.Now().UTC()
 	if !cfg.Authorized {
 		return ScanReport{}, fmt.Errorf("authorization required: pass --authorized after confirming permission to test the target")
@@ -100,14 +106,8 @@ func RunScan(ctx context.Context, cfg Config) (ScanReport, error) {
 	if cfg.DiscoveryTimeoutSec > 0 {
 		cfg.DiscoveryTimeout = time.Duration(cfg.DiscoveryTimeoutSec) * time.Second
 	}
-	if cfg.OASTWait <= 0 {
-		cfg.OASTWait = 5 * time.Second
-	}
-	if cfg.OASTWaitSeconds > 0 {
-		cfg.OASTWait = time.Duration(cfg.OASTWaitSeconds) * time.Second
-	}
-	if cfg.OASTWait > 60*time.Second {
-		return ScanReport{}, fmt.Errorf("OAST wait cannot exceed 60 seconds")
+	if cfg.OASTCollectionWindow <= 0 {
+		cfg.OASTCollectionWindow = oastCollectionWindow
 	}
 	if len(cfg.Modes) == 0 {
 		return ScanReport{}, fmt.Errorf("select at least one --mode")
@@ -132,16 +132,17 @@ func RunScan(ctx context.Context, cfg Config) (ScanReport, error) {
 	needsOAST := false
 	for _, m := range cfg.Modes {
 		for _, p := range payloads[m] {
-			if strings.Contains(p, "{{CALLBACK}}") {
+			if hasCallbackPlaceholder(p) {
 				needsOAST = true
 			}
 		}
 	}
-	if needsOAST && cfg.OASTURL == "" {
-		return ScanReport{}, fmt.Errorf("payloads contain {{CALLBACK}} but --oast-url is not configured")
-	}
-	if (containsMode(cfg.Modes, ModeBlindXSS) || containsMode(cfg.Modes, ModeBlindSSRF) || containsMode(cfg.Modes, ModeCMDI)) && cfg.OASTURL == "" {
-		return ScanReport{}, fmt.Errorf("blind checks and command-injection checks require --oast-url and payload templates containing {{CALLBACK}}")
+	if needsOAST {
+		domain, e := ValidateOASTDomain(cfg.OASTDomain)
+		if e != nil {
+			return ScanReport{}, e
+		}
+		cfg.OASTDomain = domain
 	}
 	client, err := newHTTPClient(cfg, scope)
 	if err != nil {
@@ -158,15 +159,15 @@ func RunScan(ctx context.Context, cfg Config) (ScanReport, error) {
 		}
 		defer state.audit.Close()
 	}
-	if cfg.OASTURL != "" {
-		state.toast, err = NewOASTServer(cfg.OASTListen, cfg.OASTURL)
+	if needsOAST {
+		if factory == nil {
+			return ScanReport{}, fmt.Errorf("Interactsh OAST provider is not configured")
+		}
+		state.oast, err = factory(cfg.OASTDomain, cfg.OASTToken)
 		if err != nil {
 			return ScanReport{}, err
 		}
-		if err = state.toast.Start(); err != nil {
-			return ScanReport{}, fmt.Errorf("start OAST receiver: %w", err)
-		}
-		defer state.toast.Close(context.Background())
+		defer func() { _ = state.oast.Close() }()
 	}
 
 	workers := cfg.Concurrency
@@ -230,10 +231,10 @@ func RunScan(ctx context.Context, cfg Config) (ScanReport, error) {
 
 	close(state.jobs)
 	wg.Wait()
-	if state.toast != nil && cfg.OASTWait > 0 {
+	if state.oast != nil && cfg.OASTCollectionWindow > 0 {
 		select {
 		case <-ctx.Done():
-		case <-time.After(cfg.OASTWait):
+		case <-time.After(cfg.OASTCollectionWindow):
 		}
 	}
 	state.attachOASTEvents()
@@ -252,7 +253,7 @@ func RunScan(ctx context.Context, cfg Config) (ScanReport, error) {
 		sum := sha256.Sum256([]byte(strings.Join(values, "\n")))
 		digests[string(mode)] = hex.EncodeToString(sum[:])
 	}
-	report := ScanReport{ToolVersion: Version, GoVersion: runtime.Version(), GitCommit: commit, StartedAt: started, FinishedAt: finished, DurationMS: finished.Sub(started).Milliseconds(), Modes: cfg.Modes, Targets: targets, SeedTargets: seeds, Scope: scope.Domains(), PayloadSHA256: digests, RequestsSent: state.requests.Load(), Skipped: state.skipped.Load(), Errors: state.getErrors(), Findings: state.getFindings(), Config: ReportConfig{Concurrency: cfg.Concurrency, RatePerSecond: cfg.RatePerSecond, TimeoutSeconds: int(cfg.Timeout.Seconds()), MaxRequests: cfg.MaxRequests, WAFCheck: cfg.WAFCheck, Retries: cfg.Retries, MaxDepth: cfg.MaxDepth, NoRedirect: cfg.NoRedirect, TestHeaders: append([]string(nil), cfg.TestHeaders...)}}
+	report := ScanReport{ToolVersion: Version, GoVersion: runtime.Version(), GitCommit: commit, StartedAt: started, FinishedAt: finished, DurationMS: finished.Sub(started).Milliseconds(), Modes: cfg.Modes, Targets: targets, SeedTargets: seeds, Scope: scope.Domains(), PayloadSHA256: digests, RequestsSent: state.requests.Load(), Skipped: state.skipped.Load(), Errors: state.getErrors(), Findings: state.getFindings(), Config: ReportConfig{Concurrency: cfg.Concurrency, RatePerSecond: cfg.RatePerSecond, TimeoutSeconds: int(cfg.Timeout.Seconds()), MaxRequests: cfg.MaxRequests, WAFCheck: cfg.WAFCheck, Retries: cfg.Retries, MaxDepth: cfg.MaxDepth, NoRedirect: cfg.NoRedirect, OASTServer: cfg.OASTDomain, TestHeaders: append([]string(nil), cfg.TestHeaders...)}}
 	return report, nil
 }
 
@@ -309,14 +310,18 @@ func (s *scanState) enqueuePoint(rawURL, method, surface, name, initial string, 
 			for k, v := range baseHeaders {
 				j.headers[k] = v
 			}
-			if strings.Contains(payload, "{{CALLBACK}}") {
-				tok, cb, err := s.toast.Register()
+			if hasCallbackPlaceholder(payload) {
+				if s.oast == nil {
+					s.addError("callback template requires --oast-domain")
+					continue
+				}
+				tok, cb, cbHost, err := s.oast.Register(mode)
 				if err != nil {
 					s.addError(err.Error())
 					continue
 				}
 				j.token, j.callback = tok, cb
-				j.payload = strings.ReplaceAll(payload, "{{CALLBACK}}", cb)
+				j.payload = replaceCallbackPlaceholders(payload, cb, cbHost)
 				j.needle = cb
 				setCallbackMeta(s, tok, callbackMeta{mode: mode, url: rawURL, method: method, surface: surface, parameter: name, payload: j.payload, callback: cb})
 			}
@@ -396,14 +401,18 @@ func (s *scanState) enqueueJSONTemplate(target string) {
 			if j.headers["Content-Type"] == "" {
 				j.headers["Content-Type"] = "application/json"
 			}
-			if strings.Contains(p, "{{CALLBACK}}") {
-				tok, cb, e := s.toast.Register()
+			if hasCallbackPlaceholder(p) {
+				if s.oast == nil {
+					s.addError("callback template requires --oast-domain")
+					continue
+				}
+				tok, cb, cbHost, e := s.oast.Register(mode)
 				if e != nil {
 					s.addError(e.Error())
 					continue
 				}
 				j.token, j.callback = tok, cb
-				j.payload = strings.ReplaceAll(p, "{{CALLBACK}}", cb)
+				j.payload = replaceCallbackPlaceholders(p, cb, cbHost)
 				j.body = replaceJSONPlaceholder(string(b), j.payload)
 				j.needle = cb
 				setCallbackMeta(s, tok, callbackMeta{mode: mode, url: target, method: "POST", surface: "json-body", parameter: "{{FUZZ}}", payload: j.payload, callback: cb})
@@ -469,37 +478,60 @@ func (s *scanState) runJob(ctx context.Context, j job) {
 	if evidence != "" && (j.mode == ModeXSS || j.mode == ModeSSRF) {
 		severity, confidence := "info", "low"
 		title := "User-supplied test value reflected"
+		finding := Finding{ID: newID(), Mode: j.mode, Title: title, Severity: severity, Confidence: confidence, TargetURL: j.url, Method: j.method, Surface: j.surface, Parameter: j.parameter, Payload: j.payload, CallbackURL: j.callback, StatusCode: resp.Status, Evidence: evidence, Response: excerpt(body, 1000), ObservedAt: time.Now().UTC()}
 		if j.mode == ModeXSS {
-			title = "Potential reflected XSS input (execution unverified)"
-			severity = "medium"
-			confidence = "medium"
+			ctxName, likely := classifyXSSContext(body, j.needle)
+			finding.Title = "Potential reflected XSS input (browser execution unverified)"
+			finding.XSSContext = ctxName
+			finding.VerificationStatus = "potential-reflection"
+			if likely {
+				finding.Title = "Likely reflected XSS sink (browser execution unverified)"
+				finding.Severity = "medium"
+				finding.Confidence = "medium"
+				finding.VerificationStatus = "likely-executable-context"
+			}
+			finding.Evidence += " Context analysis: " + ctxName + ". Dragon did not execute JavaScript in a browser; do not mark this as Confirmed XSS without browser proof."
 		}
 		if j.mode == ModeSSRF {
-			title = "SSRF test value reflected (server-side fetch unverified)"
+			finding.Title = "SSRF test value reflected (server-side fetch unverified)"
+			finding.VerificationStatus = "reflection-only-server-side-fetch-unverified"
 		}
-		s.addFinding(Finding{ID: newID(), Mode: j.mode, Title: title, Severity: severity, Confidence: confidence, TargetURL: j.url, Method: j.method, Surface: j.surface, Parameter: j.parameter, Payload: j.payload, CallbackURL: j.callback, StatusCode: resp.Status, Evidence: evidence, Response: excerpt(body, 1000), ObservedAt: time.Now().UTC()})
+		s.addFinding(finding)
 	}
 	s.auditEntry(AuditEntry{Time: time.Now().UTC(), Method: j.method, URL: j.url, Surface: j.surface, Parameter: j.parameter, Mode: j.mode, Payload: j.payload, StatusCode: resp.Status, Excerpt: excerpt(body, 500)})
 }
 
 func (s *scanState) attachOASTEvents() {
-	if s.toast == nil {
+	if s.oast == nil {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.findings { /* callbacks are correlated below via callback registry */
-		_ = i
-	}
-	// OAST events are materialized as findings even when the web response did not reflect anything.
-	// The token-to-job map is represented by the registry populated in addCallbackJob.
 	for token, meta := range callbackRegistrySnapshot(s) {
-		events := s.toast.Events(token)
+		events := s.oast.Events(token)
 		if len(events) == 0 {
 			continue
 		}
 		for _, ev := range events {
-			s.findings = append(s.findings, Finding{ID: newID(), Mode: meta.mode, Title: "Out-of-band callback observed", Severity: severityFor(meta.mode), Confidence: "high", TargetURL: meta.url, Method: meta.method, Surface: meta.surface, Parameter: meta.parameter, Payload: meta.payload, CallbackURL: meta.callback, Evidence: "A unique callback token received an out-of-band HTTP request. Verify the application behavior and the injected input path manually.", ObservedAt: ev.Time, OASTEvents: []OASTEvent{ev}})
+			title := "Correlated Interactsh out-of-band interaction observed"
+			severity := severityFor(meta.mode)
+			confidence := "high"
+			verification := "out-of-band interaction observed; validate impact and input path manually"
+			switch meta.mode {
+			case ModeBlindXSS:
+				title = "Blind XSS callback observed (browser JavaScript execution not independently confirmed)"
+				severity, confidence = "medium", "medium"
+			case ModeSSRF:
+				title = "SSRF out-of-band interaction observed"
+			case ModeBlindSSRF:
+				title = "Blind SSRF out-of-band interaction observed"
+			case ModeCMDI:
+				title = "Command-injection callback observed (server-side command execution requires validation)"
+				severity, confidence = "high", "medium"
+			}
+			evidence := fmt.Sprintf("Interactsh correlated a %s interaction from %s. This confirms an out-of-band interaction with the unique per-test token, not by itself the complete vulnerability impact.", ev.Protocol, ev.RemoteIP)
+			if ev.RequestExcerpt != "" {
+				evidence += " Request: " + excerpt(ev.RequestExcerpt, 300)
+			}
+			s.addFinding(Finding{ID: newID(), Mode: meta.mode, Title: title, Severity: severity, Confidence: confidence, TargetURL: meta.url, Method: meta.method, Surface: meta.surface, Parameter: meta.parameter, Payload: meta.payload, CallbackURL: meta.callback, Evidence: evidence, VerificationStatus: verification, ObservedAt: ev.Time, OASTEvents: []OASTEvent{ev}})
 		}
 	}
 }
@@ -576,13 +608,52 @@ func loadPayloads(cfg Config) (map[Mode][]string, error) {
 		}
 		if mode == ModeBlindXSS || mode == ModeBlindSSRF || mode == ModeCMDI {
 			for _, p := range out[mode] {
-				if !strings.Contains(p, "{{CALLBACK}}") {
-					return nil, fmt.Errorf("%s payloads must contain the {{CALLBACK}} placeholder", mode)
+				if !hasCallbackPlaceholder(p) {
+					return nil, fmt.Errorf("%s payloads must contain {{CALLBACK}} or {{CALLBACK_HOST}}", mode)
 				}
 			}
 		}
 	}
 	return out, nil
+}
+
+func hasCallbackPlaceholder(payload string) bool {
+	return strings.Contains(payload, "{{CALLBACK}}") || strings.Contains(payload, "{{CALLBACK_HOST}}")
+}
+
+func replaceCallbackPlaceholders(payload, callbackURL, callbackHost string) string {
+	payload = strings.ReplaceAll(payload, "{{CALLBACK}}", callbackURL)
+	return strings.ReplaceAll(payload, "{{CALLBACK_HOST}}", callbackHost)
+}
+
+var eventHandlerAttributeTail = regexp.MustCompile(`(?i)\bon[a-z]+\s*=\s*["']?[^"']*$`)
+
+// classifyXSSContext is a conservative response-context heuristic. It never
+// claims JavaScript execution; browser verification is still required.
+func classifyXSSContext(body, needle string) (string, bool) {
+	idx := strings.Index(body, needle)
+	if idx < 0 {
+		return "not-reflected", false
+	}
+	prefix := strings.ToLower(body[:idx])
+	lastScriptOpen := strings.LastIndex(prefix, "<script")
+	lastScriptClose := strings.LastIndex(prefix, "</script")
+	if lastScriptOpen > lastScriptClose {
+		return "script-body", true
+	}
+	lastTagOpen := strings.LastIndex(prefix, "<")
+	lastTagClose := strings.LastIndex(prefix, ">")
+	if lastTagOpen > lastTagClose {
+		tagTail := prefix[lastTagOpen:]
+		if eventHandlerAttributeTail.MatchString(tagTail) {
+			return "event-handler-attribute", true
+		}
+		if strings.Contains(tagTail, "href=") || strings.Contains(tagTail, "src=") || strings.Contains(tagTail, "action=") {
+			return "url-attribute", false
+		}
+		return "html-attribute", false
+	}
+	return "html-text", false
 }
 
 func validMode(m Mode) bool {
@@ -663,6 +734,3 @@ func severityFor(m Mode) string {
 	}
 	return "medium"
 }
-
-// Keep html imported here so callers can compare escaped reflection during future context analysis.
-var _ = html.EscapeString

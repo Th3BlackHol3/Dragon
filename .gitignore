@@ -1,0 +1,36 @@
+# Build and release artifacts
+/dist/
+/release/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Scan output and local assessment data
+*.tmp
+*.jsonl
+*.sarif
+*.html
+/dragon-report.json
+/dragon-report.html
+/results.json
+/results.html
+/audit.jsonl
+/targets.txt
+/payloads/
+/engagement-*
+
+# Local credentials and environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Editor / OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

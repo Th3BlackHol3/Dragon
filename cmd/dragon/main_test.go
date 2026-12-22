@@ -9,7 +9,7 @@ func TestRenderBannerIncludesBrandAndVersion(t *testing.T) {
 	got := renderBanner()
 	for _, want := range []string{
 		"▄▄▄▄  ▄▄▄▄",
-		"Dragon v1.0.1 | Developed by Th3BlackHol3",
+		"Dragon v1.1.0 | Developed by Th3BlackHol3",
 		"https://github.com/Th3BlackHol3",
 		"https://twitter.com/Th3BlackHol3_",
 		"https://www.linkedin.com/in/th3blackhol3/",

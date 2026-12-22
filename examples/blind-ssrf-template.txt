@@ -1,0 +1,2 @@
+# Authorized testing only. Interactsh generates a unique callback for every test.
+{{CALLBACK}}

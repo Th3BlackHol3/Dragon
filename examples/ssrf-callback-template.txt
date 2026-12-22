@@ -1,2 +1,2 @@
-# Replace this placeholder with a unique callback URL during the scan.
+# Use only in authorized test environments. {{CALLBACK}} is replaced with a unique Interactsh URL.
 {{CALLBACK}}

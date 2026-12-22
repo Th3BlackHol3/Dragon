@@ -16,5 +16,6 @@
   "test_headers": ["User-Agent", "Referer"],
   "output": "dragon-report.json",
   "html": "dragon-report.html",
-  "waf_check": false
+  "waf_check": false,
+  "oast_domain": "oast.pro"
 }

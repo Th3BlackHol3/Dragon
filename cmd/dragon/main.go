@@ -83,6 +83,7 @@ Target selection (choose one or more):
   --domain example.com         Runs Katana and URLFinder when installed
 
 Modes: xss,blind-xss,ssrf,blind-ssrf,cmdi (comma-separated; or all)
+  Use --mode xss,ssrf to run reflected XSS and SSRF checks in one scan.
 Payload files:
   --payload-xss xss.txt
   --payload-blind-xss blind-xss.txt
@@ -93,15 +94,21 @@ Payload files:
 Common options:
   --concurrency 5 --rate-limit 2 --timeout 10s --retries 1 --max-requests 500
   --test-headers User-Agent,Referer --body-template body.json
-  --oast-url https://your-public-callback.example --oast-listen 0.0.0.0:8089
+  --oast-domain oast.pro [--oast-token <token>]
   --waf-check --proxy http://127.0.0.1:8080 --no-redirect
   --output dragon-report.json --html dragon-report.html --sarif dragon.sarif
   --audit-log dragon-audit.jsonl --config dragon.json
 
+Interactsh OAST:
+  • Provide only the Interactsh server domain with --oast-domain (e.g. oast.pro).
+  • Dragon registers a client session, generates unique callback hostnames, polls
+    Interactsh, and correlates DNS/HTTP/SMTP interactions automatically.
+  • No local callback listener, public callback URL, or user-configured wait flag is needed.
+  • Callback payload templates must contain {{CALLBACK}} or {{CALLBACK_HOST}}.
+
 Important:
   • Dragon sends requests only to in-scope URLs. Redirects are scope-checked.
   • Private/loopback destinations are blocked unless --allow-private-targets is set.
-  • Blind and command-injection payload templates must use {{CALLBACK}}.
   • Dragon does not execute shell commands locally and does not generate exploit payloads.
   • WAF check only records possible filtering responses; it does not attempt evasion.
 `, version)
@@ -112,7 +119,7 @@ func runScan(args []string) error {
 	fs.SetOutput(os.Stderr)
 	var cfg dragon.Config
 	var modes, allow, headers, testHeaders string
-	var timeout, discoveryTimeout, oastWait time.Duration
+	var timeout, discoveryTimeout time.Duration
 	var payloadXSS, payloadBlindXSS, payloadSSRF, payloadBlindSSRF, payloadCMDI string
 	var authorized, allowPrivate, forms, waf, noDiscovery, insecure, noRedirect bool
 	var output, htmlOut, sarif, audit string
@@ -125,10 +132,10 @@ func runScan(args []string) error {
 	fs.BoolVar(&authorized, "authorized", false, "Confirm authorization to test targets")
 	fs.BoolVar(&allowPrivate, "allow-private-targets", false, "Allow private/loopback target IPs (authorized internal testing only)")
 	fs.StringVar(&payloadXSS, "payload-xss", "", "XSS payload file")
-	fs.StringVar(&payloadBlindXSS, "payload-blind-xss", "", "Blind XSS payload file; use {{CALLBACK}}")
+	fs.StringVar(&payloadBlindXSS, "payload-blind-xss", "", "Blind XSS payload file; use {{CALLBACK}} or {{CALLBACK_HOST}}")
 	fs.StringVar(&payloadSSRF, "payload-ssrf", "", "SSRF payload file; callback placeholders supported")
-	fs.StringVar(&payloadBlindSSRF, "payload-blind-ssrf", "", "Blind SSRF payload file; use {{CALLBACK}}")
-	fs.StringVar(&payloadCMDI, "payload-cmdi", "", "Command-injection test payload file; use {{CALLBACK}}; user-supplied only")
+	fs.StringVar(&payloadBlindSSRF, "payload-blind-ssrf", "", "Blind SSRF payload file; use {{CALLBACK}} or {{CALLBACK_HOST}}")
+	fs.StringVar(&payloadCMDI, "payload-cmdi", "", "Command-injection test payload file; use {{CALLBACK}} or {{CALLBACK_HOST}}; user-supplied only")
 	fs.StringVar(&cfg.CommonPayloadFile, "payload-file", "", "Fallback payload file for selected modes")
 	fs.StringVar(&headers, "headers", "", "Custom request headers, Name:Value; separated by semicolons")
 	fs.StringVar(&testHeaders, "test-headers", "", "Header names to test (comma-separated)")
@@ -149,9 +156,8 @@ func runScan(args []string) error {
 	fs.StringVar(&cfg.Proxy, "proxy", "", "HTTP(S) proxy URL")
 	fs.BoolVar(&insecure, "insecure-tls", false, "Skip TLS certificate verification (not recommended)")
 	fs.BoolVar(&noRedirect, "no-redirect", false, "Do not follow redirects")
-	fs.StringVar(&cfg.OASTURL, "oast-url", "", "Public URL exposing Dragon's OAST receiver (e.g. https://callback.example)")
-	fs.StringVar(&cfg.OASTListen, "oast-listen", "127.0.0.1:8089", "Local OAST HTTP listener address")
-	fs.DurationVar(&oastWait, "oast-wait", 5*time.Second, "Wait for out-of-band callbacks after requests")
+	fs.StringVar(&cfg.OASTDomain, "oast-domain", "", "Interactsh server domain (e.g. oast.pro); used for automatic callback registration and polling")
+	fs.StringVar(&cfg.OASTToken, "oast-token", "", "Optional authentication token for a protected self-hosted Interactsh server")
 	fs.StringVar(&output, "output", "dragon-report.json", "JSON report path")
 	fs.StringVar(&htmlOut, "html", "dragon-report.html", "HTML report path")
 	fs.StringVar(&sarif, "sarif", "", "Optional SARIF report path")
@@ -265,14 +271,11 @@ func runScan(args []string) error {
 	if explicit["no-redirect"] {
 		cfg.NoRedirect = noRedirect
 	}
-	if explicit["oast-url"] {
-		cfg.OASTURL = flagCfg.OASTURL
+	if explicit["oast-domain"] {
+		cfg.OASTDomain = flagCfg.OASTDomain
 	}
-	if explicit["oast-listen"] {
-		cfg.OASTListen = flagCfg.OASTListen
-	}
-	if explicit["oast-wait"] {
-		cfg.OASTWait = oastWait
+	if explicit["oast-token"] {
+		cfg.OASTToken = flagCfg.OASTToken
 	}
 	if explicit["output"] {
 		cfg.Output = output
@@ -310,6 +313,9 @@ func runScan(args []string) error {
 	defer stop()
 	fmt.Println("Dragon — authorized web input testing")
 	fmt.Printf("Scope: %s | Modes: %s | Max requests: %d\n", strings.Join(cfg.AllowedDomains, ","), joinModes(cfg.Modes), cfg.MaxRequests)
+	if cfg.OASTDomain != "" {
+		fmt.Printf("Interactsh OAST: %s (automatic callback registration and polling)\n", cfg.OASTDomain)
+	}
 	if cfg.InsecureTLS {
 		fmt.Fprintln(os.Stderr, "[WARN] TLS certificate verification is disabled")
 	}
@@ -382,12 +388,20 @@ func interactive() error {
 		}
 		args = append(args, "--payload-"+string(m), path)
 	}
-	if strings.Contains(mode, "blind-") || strings.Contains(mode, "cmdi") || strings.Contains(mode, "ssrf") {
-		toast, err := ask("Public callback base URL (routes to Dragon OAST listener): ")
+	needsOAST := false
+	for _, selected := range parseModes(mode) {
+		if selected == dragon.ModeBlindXSS || selected == dragon.ModeBlindSSRF || selected == dragon.ModeCMDI || selected == dragon.ModeSSRF {
+			needsOAST = true
+		}
+	}
+	if needsOAST {
+		serverDomain, err := ask("Interactsh domain (required for callbacks; leave blank for reflection-only SSRF): ")
 		if err != nil {
 			return err
 		}
-		args = append(args, "--oast-url", toast, "--oast-listen", "0.0.0.0:8089")
+		if serverDomain != "" {
+			args = append(args, "--oast-domain", serverDomain)
+		}
 	}
 	confirmation, err := ask("Confirm you are authorized to test this target. Type YES to continue: ")
 	if err != nil {
