@@ -4,16 +4,6 @@
   <img src="https://github.com/Th3BlackHol3/Dragon/blob/main/Dragon%20by%20Th3BlackHol3.png">
 </p>
 
-<div align="center">
-
-```text
-▄▄▄▄  ▄▄▄▄   ▄▄▄   ▄▄▄▄  ▄▄▄  ▄▄  ▄▄
-██▀██ ██▀██ ▄█▀█▄ ▄█▀▀▀ ▄█▀██ ███▄██
-▓▓ ▓▓ ▓▓▀█▄ ▓▓▀▒▒ ▓▓ ▀▒ ▓▓ ▓▓ ▓▓ ▀▓▓
-▀▀▀▀  ▀▀ ▀▀ ▀▀ ▀▀ ▀▀▀▀▀  ▀▀▀  ▀▀  ▀▀
-Dragon v1.1.0 | Developed by Th3BlackHol3
-```
-
 ### Go-based Web Input Security Testing Framework
 
 [![Release](https://img.shields.io/github/v/release/Th3BlackHol3/dragon?display_name=tag)](https://github.com/Th3BlackHol3/dragon/releases)
@@ -80,6 +70,16 @@ Dragon v1.1.0 is a conservative web input testing utility. It is **not** a brows
 - **Discovery:** Katana performs active crawling and URLFinder performs passive URL enumeration. They are optional programs installed separately; their own network activity and rate controls apply.
 
 ## Downloads
+
+<div align="center">
+
+```text
+▄▄▄▄  ▄▄▄▄   ▄▄▄   ▄▄▄▄  ▄▄▄  ▄▄  ▄▄
+██▀██ ██▀██ ▄█▀█▄ ▄█▀▀▀ ▄█▀██ ███▄██
+▓▓ ▓▓ ▓▓▀█▄ ▓▓▀▒▒ ▓▓ ▀▒ ▓▓ ▓▓ ▓▓ ▀▓▓
+▀▀▀▀  ▀▀ ▀▀ ▀▀ ▀▀ ▀▀▀▀▀  ▀▀▀  ▀▀  ▀▀
+Dragon v1.1.0 | Developed by Th3BlackHol3
+```
 
 Prebuilt binaries are published on the [GitHub Releases page](https://github.com/Th3BlackHol3/dragon/releases).
 
