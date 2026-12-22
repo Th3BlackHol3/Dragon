@@ -1,19 +1,33 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Dragon uses both Interactsh packages directly. Resolve each package at the
-# pinned release first so Go records the complete transitive module graph and
-# checksums in go.mod/go.sum before tests/builds run.
-INTERACTSH_VERSION="v1.4.1"
+# Resolve every package imported by Dragon (including Interactsh's transitive
+# client/server dependencies), then download and verify the complete module
+# build list before any readonly test or build command is executed.
 
-echo "[Dragon] Resolving Interactsh client dependencies (${INTERACTSH_VERSION})..."
-go get "github.com/projectdiscovery/interactsh/pkg/client@${INTERACTSH_VERSION}"
+export GOPROXY="${GOPROXY:-https://proxy.golang.org,direct}"
+export GOSUMDB="${GOSUMDB:-sum.golang.org}"
 
-echo "[Dragon] Resolving Interactsh interaction model dependencies (${INTERACTSH_VERSION})..."
-go get "github.com/projectdiscovery/interactsh/pkg/server@${INTERACTSH_VERSION}"
-
-echo "[Dragon] Tidying and verifying module graph..."
+printf '[Dragon] Go toolchain: '
+go version
+printf '[Dragon] Resolving module graph and generating go.sum...\n'
 go mod tidy
+printf '[Dragon] Downloading all modules in the build list...\n'
+go mod download all
+printf '[Dragon] Verifying downloaded module contents...\n'
 go mod verify
 
-echo "[Dragon] Go dependencies are ready."
+for module in \
+  github.com/google/uuid \
+  github.com/projectdiscovery/asnmap \
+  github.com/projectdiscovery/gologger \
+  github.com/projectdiscovery/goflags \
+  github.com/miekg/dns \
+  github.com/emersion/go-smtp; do
+  if ! grep -q "^${module} " go.sum; then
+    echo "::error::go.sum is still missing ${module}; check GOPROXY/network access and the Interactsh dependency graph."
+    exit 1
+  fi
+done
+
+printf '[Dragon] Dependency graph resolved and verified.\n'
